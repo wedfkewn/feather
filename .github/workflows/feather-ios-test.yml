@@ -1,0 +1,33 @@
+name: Feather iOS build check
+on:
+  push:
+    branches:
+      - 'test/feather-range-import-xcode'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  xcode-build:
+    runs-on: macos-26
+    timeout-minutes: 28
+    steps:
+      - name: Check out test commit
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - name: Select Xcode
+        run: |
+          if [ -d /Applications/Xcode_26.3.0.app ]; then
+            sudo xcode-select -s /Applications/Xcode_26.3.0.app
+          fi
+          xcodebuild -version
+      - name: Build Feather for iOS without signing
+        run: |
+          set -o pipefail
+          xcodebuild -project Feather.xcodeproj -scheme Feather \
+            -configuration Release -destination 'generic/platform=iOS' \
+            -skipPackagePluginValidation CODE_SIGNING_ALLOWED=NO build \
+            | tee xcodebuild.log

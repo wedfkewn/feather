@@ -11,12 +11,14 @@ import IDeviceSwift
 import OSLog
 
 @main
+@MainActor
 struct FeatherApp: App {
 	@UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
 	
 	let heartbeat = HeartbeatManager.shared
 	
 	@StateObject var downloadManager = DownloadManager.shared
+	@StateObject private var externalImports = ExternalIPAImports()
 	let storage = Storage.shared
 	
 	var body: some Scene {
@@ -28,6 +30,33 @@ struct FeatherApp: App {
 					.environment(\.managedObjectContext, storage.context)
 					.onOpenURL(perform: _handleURL)
 					.transition(.move(edge: .top).combined(with: .opacity))
+			}
+			.overlay(alignment: .bottom) {
+				VStack(spacing: 6) {
+					ForEach(externalImports.notices) { notice in
+						HStack(alignment: .top, spacing: 10) {
+							Image(systemName: notice.succeeded ? "checkmark.circle.fill" : "exclamationmark.circle.fill")
+								.foregroundStyle(notice.succeeded ? Color.green : Color.orange)
+								.accessibilityHidden(true)
+							VStack(alignment: .leading, spacing: 2) {
+								Text(notice.name).font(.subheadline.bold()).lineLimit(2)
+								Text(notice.message).font(.footnote)
+							}
+							Spacer(minLength: 0)
+							Button {
+								externalImports.dismiss(notice.id)
+							} label: {
+								Image(systemName: "xmark").padding(4)
+							}
+							.buttonStyle(.plain)
+							.accessibilityLabel("Dismiss import message")
+						}
+						.padding(12)
+						.background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+					}
+				}
+				.padding(.horizontal, 16)
+				.padding(.bottom, 64)
 			}
 			.animation(.smooth, value: downloadManager.manualDownloads.description)
 			.onReceive(NotificationCenter.default.publisher(for: .heartbeatInvalidHost)) { _ in
@@ -136,17 +165,8 @@ struct FeatherApp: App {
 					]
 				)
 			}
-		} else {
-			if url.pathExtension == "ipa" || url.pathExtension == "tipa" {
-				if FileManager.default.isFileFromFileProvider(at: url) {
-					guard url.startAccessingSecurityScopedResource() else { return }
-					FR.handlePackageFile(url) { _ in }
-				} else {
-					FR.handlePackageFile(url) { _ in }
-				}
-				
-				return
-			}
+		} else if url.isFileURL {
+			externalImports.receive(url)
 		}
 	}
 }

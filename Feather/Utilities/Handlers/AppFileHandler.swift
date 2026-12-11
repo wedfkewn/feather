@@ -14,6 +14,7 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	private let _uuid = UUID().uuidString
 	private let _uniqueWorkDir: URL
 	var uniqueWorkDirPayload: URL?
+	private var _movedPayload: URL?
 
 	private var _ipa: URL
 	private let _install: Bool
@@ -47,14 +48,14 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 		_ipa = destinationURL
 	}
 	
+	private static let _registerExtensions: Void = {
+		Zip.addCustomFileExtension("ipa")
+		Zip.addCustomFileExtension("tipa")
+	}()
+
 	func extract() async throws {
-		if _ipa.pathExtension == "ipa" {
-			Zip.addCustomFileExtension("ipa")
-		}
-		if _ipa.pathExtension == "tipa" {
-			Zip.addCustomFileExtension("tipa")
-		}
-		
+		_ = Self._registerExtensions
+
 		let download = self._download
 		
 		try await withCheckedThrowingContinuation { continuation in
@@ -101,6 +102,7 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 		}
 		
 		try _fileManager.moveItem(at: payloadURL, to: destinationURL)
+		_movedPayload = destinationURL
 		
 		try? _fileManager.removeItem(at: _uniqueWorkDir)
 	}
@@ -108,21 +110,26 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	func addToDatabase() async throws {
 		let app = try await _directory()
 		
-		guard let appUrl = _fileManager.getPath(in: app, for: "app") else {
-			return
+		guard let appUrl = _fileManager.getPath(in: app, for: "app"),
+			  let bundle = Bundle(url: appUrl), bundle.bundleIdentifier != nil else {
+			throw ImportedFileHandlerError.appNotFound
 		}
-		
-		let bundle = Bundle(url: appUrl)
-		
-		Storage.shared.addImported(
-			uuid: _uuid,
-			source: _sourceProvenance?.sourceRepositoryURL,
-			appName: bundle?.name,
-			appIdentifier: bundle?.bundleIdentifier,
-			appVersion: bundle?.version,
-			appIcon: bundle?.iconFileName
-		) { _ in }
-		
+
+		try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+			Storage.shared.addImported(
+				uuid: _uuid,
+				source: _sourceProvenance?.sourceRepositoryURL,
+				appName: bundle.name,
+				appIdentifier: bundle.bundleIdentifier,
+				appVersion: bundle.version,
+				appIcon: bundle.iconFileName
+			) { error in
+				if let error { continuation.resume(throwing: error) }
+				else { continuation.resume() }
+			}
+		}
+		_movedPayload = nil // The library now owns this directory.
+
 		if let sourceProvenance = _sourceProvenance {
 			Storage.shared.addSourceMetadata(
 				for: _uuid,
@@ -138,10 +145,20 @@ final class AppFileHandler: NSObject, @unchecked Sendable {
 	}
 	
 	func clean() async throws {
+		if let uncommitted = _movedPayload {
+			try? _fileManager.removeFileIfNeeded(at: uncommitted)
+		}
 		try _fileManager.removeFileIfNeeded(at: _uniqueWorkDir)
 	}
 }
 
-private enum ImportedFileHandlerError: Error {
-	case payloadNotFound
+private enum ImportedFileHandlerError: LocalizedError {
+	case payloadNotFound, appNotFound
+
+	var errorDescription: String? {
+		switch self {
+		case .payloadNotFound: return String(localized: "No Payload folder was found in this app package.")
+		case .appNotFound: return String(localized: "No valid app bundle was found in this app package.")
+		}
+	}
 }
